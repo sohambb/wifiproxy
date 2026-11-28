@@ -1,5 +1,5 @@
 {
   "profiles": [
-    { "ssid": "MyCampusWiFi", "host": "10.0.0.1", "port": 8080, "enabled": true }
+    { "ssid": "JohnDoe-WiFi", "host": "192.168.1.1", "port": 8080, "enabled": true }
   ]
 }
