@@ -1,0 +1,5 @@
+#!/bin/sh
+# Re-check the Wi-Fi network and turn the proxy on or off to match.
+case "$2" in up|down) ;; *) exit 0 ;; esac
+case "$1" in tun*|tap*|wg*) exit 0 ;; esac
+exec systemctl start wifiproxy-apply.service

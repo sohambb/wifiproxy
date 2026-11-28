@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Wi-Fi Proxy (tray)
+Exec=wifiproxy-gui --tray
+Icon=network-vpn
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

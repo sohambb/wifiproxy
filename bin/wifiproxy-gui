@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""Wi-Fi Proxy settings window and tray icon.
+
+Edits /etc/wifiproxy/profiles.json (owned by the desktop user). A systemd path
+unit notices the change and re-applies as root, so no password is needed here.
+"""
+import fcntl
+import ipaddress
+import json
+import os
+import subprocess
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
+
+Indicator = None
+for _ns in ("AyatanaAppIndicator3", "AppIndicator3"):
+    try:
+        gi.require_version(_ns, "0.1")
+        Indicator = getattr(__import__("gi.repository", fromlist=[_ns]), _ns)
+        break
+    except (ValueError, ImportError):
+        pass
+
+APP_ID = "io.github.sohambb.wifiproxy"
+PROFILES = "/etc/wifiproxy/profiles.json"
+STATE = "/run/wifiproxy/state.json"
+ICON_ON, ICON_OFF = "network-vpn", "network-wireless"
+
+
+# ---------- data ----------
+
+def load_profiles():
+    try:
+        with open(PROFILES) as f:
+            return json.load(f).get("profiles", [])
+    except FileNotFoundError:
+        return []
+
+
+def save_profiles(profiles):
+    data = json.dumps({"profiles": profiles}, indent=2) + "\n"
+    # Rewrite in place: the file is ours, the directory is root's.
+    with open(PROFILES, "r+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        f.write(data)
+        f.truncate()
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def nearby_ssids():
+    try:
+        out = subprocess.run(["nmcli", "-t", "-f", "IN-USE,SSID", "dev", "wifi", "list", "--rescan", "no"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None, []
+    current, seen = None, []
+    for line in out.splitlines():
+        used, _, ssid = line.partition(":")
+        ssid = ssid.replace("\\:", ":")
+        if not ssid:
+            continue
+        if used == "*":
+            current = ssid
+        if ssid not in seen:
+            seen.append(ssid)
+    return current, seen
+
+
+def describe(state):
+    """(headline, detail, on?) for the current state."""
+    if state is None:
+        return "Status unknown", "The background service has not run yet. Is Wi-Fi Proxy installed?", False
+    wifi = ", ".join(state.get("ssids") or []) or None
+    p = state.get("profile")
+    if state.get("error"):
+        return "Proxy error", f"{p['ssid'] if p else ''}: {state['error']}", False
+    if state.get("active") and p:
+        return "Proxy ON", f"Wi-Fi “{p['ssid']}” → {p['host']}:{p['port']}", True
+    if wifi:
+        return "Proxy OFF", f"Connected to “{wifi}”, which has no enabled profile", False
+    return "Proxy OFF", "Not connected to Wi-Fi", False
+
+
+# ---------- profile dialog ----------
+
+class ProfileDialog(Gtk.Dialog):
+    def __init__(self, parent, profile, taken):
+        super().__init__(title="Edit profile" if profile else "Add profile", transient_for=parent,
+                         modal=True, use_header_bar=True)
+        self.taken = taken
+        self.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK)
+        self.set_default_response(Gtk.ResponseType.OK)
+        self.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class("suggested-action")
+
+        grid = Gtk.Grid(row_spacing=10, column_spacing=12, margin=18)
+        self.get_content_area().add(grid)
+
+        current, ssids = nearby_ssids()
+        self.ssid = Gtk.ComboBoxText.new_with_entry()
+        for s in ssids:
+            self.ssid.append_text(s)
+        entry = self.ssid.get_child()
+        entry.set_activates_default(True)
+        entry.set_placeholder_text("Wi-Fi network name")
+        entry.set_text(profile["ssid"] if profile else (current if current and current not in taken else ""))
+
+        self.host = Gtk.Entry(activates_default=True, placeholder_text="e.g. 172.31.2.4", hexpand=True)
+        self.host.set_text(profile["host"] if profile else "")
+        self.port = Gtk.SpinButton.new_with_range(1, 65535, 1)
+        self.port.set_value(profile["port"] if profile else 8080)
+        self.port.set_activates_default(True)
+        self.enabled = Gtk.CheckButton(label="Enabled")
+        self.enabled.set_active(profile.get("enabled", True) if profile else True)
+        self.error = Gtk.Label(xalign=0)
+        self.error.get_style_context().add_class("error")
+
+        for row, (label, widget) in enumerate([("Wi-Fi network", self.ssid), ("Proxy IP address", self.host),
+                                               ("Proxy port", self.port)]):
+            grid.attach(Gtk.Label(label=label, xalign=1), 0, row, 1, 1)
+            grid.attach(widget, 1, row, 1, 1)
+        grid.attach(self.enabled, 1, 3, 1, 1)
+        grid.attach(self.error, 0, 4, 2, 1)
+        hint = Gtk.Label(xalign=0, wrap=True, max_width_chars=44,
+                         label="All TCP traffic goes through this HTTP proxy while you are on this Wi-Fi. "
+                               "Most UDP is blocked meanwhile, since an HTTP proxy cannot carry it.")
+        hint.get_style_context().add_class("dim-label")
+        grid.attach(hint, 0, 5, 2, 1)
+        self.show_all()
+
+    def result(self):
+        """Validated profile dict, or None after showing the problem."""
+        ssid = self.ssid.get_child().get_text().strip()
+        host = self.host.get_text().strip()
+        problem = None
+        if not ssid:
+            problem = "Enter the Wi-Fi network name."
+        elif ssid in self.taken:
+            problem = f"“{ssid}” already has a profile."
+        else:
+            try:
+                ipaddress.IPv4Address(host)
+            except ValueError:
+                problem = "Proxy must be an IPv4 address like 172.31.2.4."
+        if problem:
+            self.error.set_text(problem)
+            return None
+        return {"ssid": ssid, "host": host, "port": self.port.get_value_as_int(),
+                "enabled": self.enabled.get_active()}
+
+
+# ---------- main window ----------
+
+class Window(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Wi-Fi Proxy", default_width=560, default_height=420)
+        self.app = app
+        self.set_icon_name(ICON_ON)
+
+        header = Gtk.HeaderBar(show_close_button=True, title="Wi-Fi Proxy")
+        self.set_titlebar(header)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16)
+        self.add(box)
+
+        # status
+        status = Gtk.Box(spacing=12)
+        self.status_icon = Gtk.Image.new_from_icon_name(ICON_OFF, Gtk.IconSize.DIALOG)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        self.headline = Gtk.Label(xalign=0)
+        self.detail = Gtk.Label(xalign=0, wrap=True)
+        self.detail.get_style_context().add_class("dim-label")
+        texts.add(self.headline)
+        texts.add(self.detail)
+        status.add(self.status_icon)
+        status.add(texts)
+        box.add(status)
+        box.add(Gtk.Separator())
+
+        # profiles list: enabled, ssid, host, port
+        self.store = Gtk.ListStore(bool, str, str, int)
+        self.view = Gtk.TreeView(model=self.store, headers_visible=True)
+        toggle = Gtk.CellRendererToggle()
+        toggle.connect("toggled", self.on_toggled)
+        self.view.append_column(Gtk.TreeViewColumn("On", toggle, active=0))
+        for i, title in [(1, "Wi-Fi network"), (2, "Proxy"), (3, "Port")]:
+            col = Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=i)
+            col.set_expand(i == 1)
+            self.view.append_column(col)
+        self.view.connect("row-activated", lambda *_: self.on_edit())
+        self.view.get_selection().connect("changed", lambda *_: self.update_buttons())
+        scroll = Gtk.ScrolledWindow(vexpand=True, shadow_type=Gtk.ShadowType.IN)
+        scroll.add(self.view)
+        box.add(Gtk.Label(label="<b>Profiles</b>", use_markup=True, xalign=0))
+        box.add(scroll)
+
+        # buttons
+        bar = Gtk.Box(spacing=6)
+        add = Gtk.Button(label="Add…")
+        add.connect("clicked", lambda *_: self.on_add())
+        self.edit = Gtk.Button(label="Edit…")
+        self.edit.connect("clicked", lambda *_: self.on_edit())
+        self.remove = Gtk.Button(label="Remove")
+        self.remove.get_style_context().add_class("destructive-action")
+        self.remove.connect("clicked", lambda *_: self.on_remove())
+        for b in (add, self.edit, self.remove):
+            bar.add(b)
+        box.add(bar)
+
+        self.reload()
+        self.refresh_status()
+        GLib.timeout_add_seconds(2, self.refresh_status)
+        self.connect("delete-event", self.on_close)
+
+    # --- helpers
+    def profiles(self):
+        return [{"ssid": r[1], "host": r[2], "port": r[3], "enabled": r[0]} for r in self.store]
+
+    def reload(self):
+        self.store.clear()
+        try:
+            for p in load_profiles():
+                self.store.append([bool(p.get("enabled", True)), p["ssid"], p["host"], int(p["port"])])
+        except (OSError, ValueError, KeyError) as e:
+            self.alert("Could not read profiles", str(e))
+        self.update_buttons()
+
+    def commit(self):
+        try:
+            save_profiles(self.profiles())
+        except PermissionError:
+            self.alert("Can't save profiles",
+                       f"You don't have permission to write {PROFILES}.\n"
+                       "Reinstall Wi-Fi Proxy as this user (with sudo).")
+            self.reload()
+        except OSError as e:
+            self.alert("Can't save profiles", str(e))
+            self.reload()
+        GLib.timeout_add(1500, self.refresh_status)
+
+    def selected(self):
+        model, it = self.view.get_selection().get_selected()
+        return it
+
+    def update_buttons(self):
+        has = self.selected() is not None
+        self.edit.set_sensitive(has)
+        self.remove.set_sensitive(has)
+
+    def alert(self, title, text):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
+                              buttons=Gtk.ButtonsType.OK, text=title, secondary_text=text)
+        d.run()
+        d.destroy()
+
+    def run_dialog(self, profile, taken):
+        d = ProfileDialog(self, profile, taken)
+        while True:
+            if d.run() != Gtk.ResponseType.OK:
+                d.destroy()
+                return None
+            p = d.result()
+            if p:
+                d.destroy()
+                return p
+
+    # --- actions
+    def on_add(self):
+        p = self.run_dialog(None, {r[1] for r in self.store})
+        if p:
+            self.store.append([p["enabled"], p["ssid"], p["host"], p["port"]])
+            self.commit()
+
+    def on_edit(self):
+        it = self.selected()
+        if it is None:
+            return
+        row = self.store[it]
+        cur = {"enabled": row[0], "ssid": row[1], "host": row[2], "port": row[3]}
+        p = self.run_dialog(cur, {r[1] for r in self.store if r[1] != row[1]})
+        if p:
+            self.store[it] = [p["enabled"], p["ssid"], p["host"], p["port"]]
+            self.commit()
+
+    def on_remove(self):
+        it = self.selected()
+        if it is None:
+            return
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.NONE, text=f"Remove the profile for “{self.store[it][1]}”?")
+        d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Remove", Gtk.ResponseType.OK)
+        d.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class("destructive-action")
+        ok = d.run() == Gtk.ResponseType.OK
+        d.destroy()
+        if ok:
+            self.store.remove(it)
+            self.commit()
+
+    def on_toggled(self, _cell, path):
+        self.store[path][0] = not self.store[path][0]
+        self.commit()
+
+    def refresh_status(self):
+        head, detail, on = describe(load_state())
+        self.headline.set_markup(f"<big><b>{GLib.markup_escape_text(head)}</b></big>")
+        self.detail.set_text(detail)
+        self.status_icon.set_from_icon_name(ICON_ON if on else ICON_OFF, Gtk.IconSize.DIALOG)
+        self.app.update_tray(head, detail, on)
+        return True
+
+    def on_close(self, *_):
+        if self.app.indicator:
+            self.hide()           # keep running in the tray
+            return True
+        return False
+
+
+# ---------- application + tray ----------
+
+class App(Gtk.Application):
+    def __init__(self, start_hidden):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        self.start_hidden = start_hidden
+        self.window = None
+        self.indicator = None
+        self.tray_status = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        if Indicator:
+            self.setup_tray()
+
+    def setup_tray(self):
+        ind = Indicator.Indicator.new(APP_ID, ICON_OFF, Indicator.IndicatorCategory.APPLICATION_STATUS)
+        ind.set_status(Indicator.IndicatorStatus.ACTIVE)
+        ind.set_title("Wi-Fi Proxy")
+        menu = Gtk.Menu()
+        self.tray_status = Gtk.MenuItem(label="Status unknown", sensitive=False)
+        menu.append(self.tray_status)
+        menu.append(Gtk.SeparatorMenuItem())
+        opn = Gtk.MenuItem(label="Settings…")
+        opn.connect("activate", lambda *_: self.show_window())
+        menu.append(opn)
+        quit_ = Gtk.MenuItem(label="Quit")
+        quit_.connect("activate", lambda *_: self.quit())
+        menu.append(quit_)
+        menu.show_all()
+        ind.set_menu(menu)
+        ind.set_secondary_activate_target(opn)
+        self.indicator = ind
+        self.hold()                # keep running with no window open
+
+    def update_tray(self, head, detail, on):
+        if self.indicator:
+            self.indicator.set_icon_full(ICON_ON if on else ICON_OFF, head)
+            self.tray_status.set_label(f"{head}: {detail}")
+
+    def show_window(self):
+        if self.window is None:
+            self.window = Window(self)
+        self.window.show_all()
+        self.window.view.get_selection().unselect_all()
+        self.window.present()
+
+    def do_activate(self):
+        if self.window is None:
+            self.window = Window(self)       # also starts status polling for the tray
+            if self.start_hidden and self.indicator:
+                self.start_hidden = False
+                return
+        self.show_window()
+
+
+def main():
+    hidden = "--tray" in sys.argv
+    argv = [a for a in sys.argv if a != "--tray"]
+    if hidden and not Indicator:
+        return 0                   # autostart on a desktop without tray support: nothing to do
+    return App(hidden).run(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

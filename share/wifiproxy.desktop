@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Wi-Fi Proxy
+Comment=Route all traffic through an HTTP proxy on chosen Wi-Fi networks
+Exec=wifiproxy-gui
+Icon=network-vpn
+Terminal=false
+Categories=Network;Settings;
+Keywords=proxy;wifi;network;

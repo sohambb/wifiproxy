@@ -1,0 +1,9 @@
+[Unit]
+Description=Wi-Fi Proxy: re-apply when the profiles change
+
+[Path]
+PathChanged=/etc/wifiproxy/profiles.json
+Unit=wifiproxy-apply.service
+
+[Install]
+WantedBy=multi-user.target

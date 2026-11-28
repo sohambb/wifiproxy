@@ -1,0 +1,11 @@
+[Unit]
+Description=Wi-Fi Proxy: match the proxy to the current Wi-Fi network
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/wifiproxy/apply.py
+
+[Install]
+WantedBy=multi-user.target
