@@ -14,6 +14,7 @@ die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [ "$EUID" -eq 0 ] || die "run with sudo, e.g.: curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sudo bash"
 USER_NAME="${WIFIPROXY_USER:-${SUDO_USER:-}}"
+if [ -z "$USER_NAME" ] && [ -n "${PKEXEC_UID:-}" ]; then USER_NAME=$(id -nu "$PKEXEC_UID"); fi
 [ -n "$USER_NAME" ] && [ "$USER_NAME" != root ] || die "run with sudo from your normal user account (not as root directly)"
 USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
 command -v systemctl >/dev/null || die "systemd is required"
@@ -79,36 +80,22 @@ systemctl stop wifiproxy.path wifiproxy-relay.service 2>/dev/null || true
 install -D -m 755 "$SRC/libexec/apply.py"  /usr/local/libexec/wifiproxy/apply.py
 install -D -m 755 "$SRC/libexec/relay.py"  /usr/local/libexec/wifiproxy/relay.py
 install -D -m 755 "$SRC/bin/wifiproxy-gui" /usr/local/bin/wifiproxy-gui
+install -D -m 755 "$SRC/libexec/setup.sh"  /usr/local/libexec/wifiproxy/setup.sh
 install -D -m 755 "$SRC/uninstall.sh"      /usr/local/libexec/wifiproxy/uninstall.sh
 install -m 644 "$SRC"/systemd/wifiproxy-relay.service "$SRC"/systemd/wifiproxy-apply.service \
                "$SRC"/systemd/wifiproxy.path /etc/systemd/system/
 install -D -m 755 "$SRC/nm-dispatcher/90-wifiproxy" /etc/NetworkManager/dispatcher.d/90-wifiproxy
 install -D -m 644 "$SRC/share/wifiproxy.desktop" /usr/local/share/applications/wifiproxy.desktop
-
-# Profiles: owned by you so the app can edit them without a password.
-install -d -m 755 /etc/wifiproxy
-if [ ! -s /etc/wifiproxy/profiles.json ]; then
-  echo '{ "profiles": [] }' > /etc/wifiproxy/profiles.json
-fi
-chown "$USER_NAME":root /etc/wifiproxy/profiles.json
-chmod 644 /etc/wifiproxy/profiles.json
+install -D -m 644 "$SRC/share/wifiproxy.svg" /usr/local/share/icons/hicolor/scalable/apps/wifiproxy.svg
 
 # Tray icon at login for this user.
 install -D -m 644 -o "$USER_NAME" -g "$(id -gn "$USER_NAME")" \
   "$SRC/share/wifiproxy-autostart.desktop" "$USER_HOME/.config/autostart/wifiproxy.desktop"
 
-if command -v restorecon >/dev/null; then
-  restorecon -R /usr/local/libexec/wifiproxy /usr/local/bin/wifiproxy-gui /etc/systemd/system/wifiproxy* \
-    /etc/NetworkManager/dispatcher.d/90-wifiproxy /etc/wifiproxy /usr/local/share/applications/wifiproxy.desktop || true
-fi
-command -v update-desktop-database >/dev/null && update-desktop-database -q /usr/local/share/applications || true
-
 # ---------- start ----------
 say "Starting"
-systemctl daemon-reload
-systemctl enable --now wifiproxy.path
-systemctl enable wifiproxy-apply.service
-systemctl start wifiproxy-apply.service
+# Profiles are owned by you so the app can edit them without a password.
+sh /usr/local/libexec/wifiproxy/setup.sh "$USER_NAME"
 
 echo
 say "Done. Open \"Wi-Fi Proxy\" from your app menu and add a profile."

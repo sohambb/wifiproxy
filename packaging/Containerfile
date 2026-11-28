@@ -1,0 +1,2 @@
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf install -y rpm-build dpkg desktop-file-utils file librsvg2-tools && dnf clean all

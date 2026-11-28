@@ -5,10 +5,14 @@ Edits /etc/wifiproxy/profiles.json (owned by the desktop user). A systemd path
 unit notices the change and re-applies as root, so no password is needed here.
 """
 import fcntl
+import getpass
 import ipaddress
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -27,6 +31,12 @@ for _ns in ("AyatanaAppIndicator3", "AppIndicator3"):
 APP_ID = "io.github.sohambb.wifiproxy"
 PROFILES = "/etc/wifiproxy/profiles.json"
 STATE = "/run/wifiproxy/state.json"
+BACKEND = "/usr/local/libexec/wifiproxy/apply.py"
+SETUP = "/usr/local/libexec/wifiproxy/setup.sh"
+HERE = os.path.dirname(os.path.realpath(__file__))
+# Inside the AppImage, the full source tree is bundled next to the app.
+BUNDLED_SRC = os.path.join(HERE, "..", "share", "wifiproxy")
+INSTALL_CMD = "curl -fsSL https://raw.githubusercontent.com/sohambb/wifiproxy/main/install.sh | sudo bash"
 ICON_ON, ICON_OFF = "network-vpn", "network-wireless"
 
 CSS = b"""
@@ -214,7 +224,7 @@ class Window(Gtk.ApplicationWindow):
         self.app = app
         self.profiles = []
         self.active_ssid = None
-        self.set_icon_name(ICON_ON)
+        self.set_icon_name("wifiproxy")
 
         header = Gtk.HeaderBar(show_close_button=True, title="Wi-Fi Proxy")
         add = Gtk.Button.new_from_icon_name("list-add-symbolic", Gtk.IconSize.BUTTON)
@@ -238,6 +248,16 @@ class Window(Gtk.ApplicationWindow):
         self.card.add(texts)
         outer.add(self.card)
 
+        # shown when the background service is missing or the profiles aren't ours
+        self.bar = Gtk.InfoBar(message_type=Gtk.MessageType.WARNING, no_show_all=True)
+        self.bar_text = label("", wrap=True)
+        self.bar.get_content_area().add(self.bar_text)
+        self.bar_text.show()
+        self.bar_button = self.bar.add_button("", Gtk.ResponseType.APPLY)
+        self.bar.connect("response", lambda *_: self.bar_action())
+        outer.add(self.bar)
+        self.bar_kind = None
+
         # profiles
         outer.add(label("NETWORKS", "wp-heading"))
         self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
@@ -250,6 +270,7 @@ class Window(Gtk.ApplicationWindow):
         self.add(outer)
 
         self.reload()
+        self.check_setup()
         self.refresh_status()
         GLib.timeout_add_seconds(2, self.refresh_status)
         self.connect("delete-event", self.on_close)
@@ -318,10 +339,11 @@ class Window(Gtk.ApplicationWindow):
     def commit(self):
         try:
             save_profiles(self.profiles)
-        except PermissionError:
-            self.alert("Couldn't save profiles",
-                       f"You don't have permission to write {PROFILES}.\n"
-                       "Reinstall Wi-Fi Proxy from your user account (with sudo).")
+        except (PermissionError, FileNotFoundError):
+            if os.path.exists(BACKEND) and self.unlock():
+                return self.commit()
+            self.check_setup()
+            self.alert("Couldn't save profiles", f"You don't have permission to write {PROFILES}.")
             self.reload()
             return
         except OSError as e:
@@ -330,6 +352,66 @@ class Window(Gtk.ApplicationWindow):
             return
         self.rebuild()
         GLib.timeout_add(1500, self.refresh_status)
+
+    # --- setup: background service and profile ownership
+    def check_setup(self):
+        if not os.path.exists(BACKEND):
+            kind = "install"
+        elif not os.access(PROFILES, os.W_OK):
+            kind = "unlock"
+        else:
+            kind = None
+        self.bar_kind = kind
+        if kind == "install" and os.path.isfile(os.path.join(BUNDLED_SRC, "install.sh")):
+            self.bar_text.set_text("The background service isn't installed yet. "
+                                   "It needs your password once to set up.")
+            self.bar_button.set_label("Install")
+            self.bar_button.show()
+        elif kind == "install":
+            self.bar_text.set_text("The background service isn't installed. Install it with:\n" + INSTALL_CMD)
+            self.bar_text.set_selectable(True)
+            self.bar_button.hide()
+        elif kind == "unlock":
+            self.bar_text.set_text("Your account can't edit the network list yet.")
+            self.bar_button.set_label("Allow")
+            self.bar_button.show()
+        self.bar.set_visible(kind is not None)
+
+    def bar_action(self):
+        if self.bar_kind == "install":
+            self.install_backend()
+        elif self.bar_kind == "unlock":
+            self.unlock()
+            self.check_setup()
+
+    def unlock(self):
+        """Make the profiles file editable by this user (asks for the admin password)."""
+        r = subprocess.run(["pkexec", "sh", SETUP, getpass.getuser()], capture_output=True, text=True)
+        return r.returncode == 0 and os.access(PROFILES, os.W_OK)
+
+    def install_backend(self):
+        # The AppImage is mounted only for us, so root can't read it: copy the files out first.
+        tmp = tempfile.mkdtemp(prefix="wifiproxy-")
+        src = os.path.join(tmp, "src")
+        shutil.copytree(BUNDLED_SRC, src)
+        os.chmod(tmp, 0o755)
+        self.bar_button.set_sensitive(False)
+        self.bar_text.set_text("Installing…")
+        proc = Gio.Subprocess.new(["pkexec", "env", "WIFIPROXY_USER=" + getpass.getuser(),
+                                   "bash", os.path.join(src, "install.sh")],
+                                  Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
+
+        def done(p, res):
+            _ok, out, _err = p.communicate_utf8_finish(res)
+            shutil.rmtree(tmp, ignore_errors=True)
+            self.bar_button.set_sensitive(True)
+            self.check_setup()
+            if not p.get_successful():
+                self.alert("Install failed", (out or "").strip()[-1500:] or "Cancelled.")
+            else:
+                self.reload()
+                self.refresh_status()
+        proc.communicate_utf8_async(None, None, done)
 
     def alert(self, title, text):
         d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
@@ -416,6 +498,10 @@ class App(Gtk.Application):
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
+        icons = os.path.join(HERE, "..", "share", "icons", "hicolor", "scalable", "apps")
+        if os.path.isdir(icons):
+            Gtk.IconTheme.get_default().append_search_path(icons)
+        Gtk.Window.set_default_icon_name("wifiproxy")
         css = Gtk.CssProvider()
         css.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,

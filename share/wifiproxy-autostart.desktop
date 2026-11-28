@@ -2,7 +2,7 @@
 Type=Application
 Name=Wi-Fi Proxy (tray)
 Exec=wifiproxy-gui --tray
-Icon=network-vpn
+Icon=wifiproxy
 Terminal=false
 NoDisplay=true
 X-GNOME-Autostart-enabled=true

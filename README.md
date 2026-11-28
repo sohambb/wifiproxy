@@ -14,12 +14,25 @@ any proxy settings: traffic is redirected transparently with nftables.
 curl -fsSL https://raw.githubusercontent.com/sohambb/wifiproxy/main/install.sh | sudo bash
 ```
 
-Then open **Wi-Fi Proxy** from your app menu, click **Add…**, and enter the
+Then open **Wi-Fi Proxy** from your app menu, click **+** (Add network), and enter the
 Wi-Fi name, proxy IP and port. Changes apply immediately, with no password.
 
 Requires systemd and NetworkManager. The installer handles dependencies on
 Fedora/RHEL, Debian/Ubuntu, Arch and openSUSE. Run it again to upgrade; your
 profiles are kept.
+
+### Other ways to install
+
+From the [latest release](https://github.com/sohambb/wifiproxy/releases/latest):
+
+- **Fedora/RHEL:** `sudo dnf install ./wifiproxy-*.noarch.rpm`
+- **Debian/Ubuntu:** `sudo apt install ./wifiproxy_*_all.deb`
+- **AppImage:** `chmod +x Wi-Fi_Proxy-*.AppImage` and run it. The proxy itself
+  is a system service, so on first run the app offers to install it (it asks
+  for your password once). The AppImage uses your system's Python 3 and GTK 3.
+
+With the .rpm or .deb, if the app says your account can't edit the network
+list, click **Allow** once.
 
 ## Uninstall
 
@@ -27,6 +40,9 @@ profiles are kept.
 sudo /usr/local/libexec/wifiproxy/uninstall.sh          # keeps profiles
 sudo /usr/local/libexec/wifiproxy/uninstall.sh --purge  # deletes them too
 ```
+
+If you installed the .rpm or .deb, remove it with `sudo dnf remove wifiproxy`
+or `sudo apt remove wifiproxy` instead.
 
 ## How it works
 

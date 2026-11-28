@@ -10,7 +10,8 @@ pkill -f '^[^ ]*python3? [^ ]*/usr/local/bin/wifiproxy-gui' 2>/dev/null
 
 rm -f /etc/systemd/system/wifiproxy-relay.service /etc/systemd/system/wifiproxy-apply.service \
       /etc/systemd/system/wifiproxy.path /etc/NetworkManager/dispatcher.d/90-wifiproxy \
-      /usr/local/bin/wifiproxy-gui /usr/local/share/applications/wifiproxy.desktop
+      /usr/local/bin/wifiproxy-gui /usr/local/share/applications/wifiproxy.desktop \
+      /usr/local/share/icons/hicolor/scalable/apps/wifiproxy.svg
 rm -rf /run/wifiproxy /usr/local/libexec/wifiproxy
 for h in /home/* /root; do rm -f "$h/.config/autostart/wifiproxy.desktop"; done
 systemctl daemon-reload

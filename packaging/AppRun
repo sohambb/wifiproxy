@@ -1,0 +1,10 @@
+#!/bin/sh
+# Wi-Fi Proxy AppImage: runs the settings app with the system's Python and GTK 3.
+HERE=$(dirname "$(readlink -f "$0")")
+if ! python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  msg="Wi-Fi Proxy needs Python 3 with GTK 3 bindings. Install python3-gobject (Fedora), python3-gi and gir1.2-gtk-3.0 (Debian/Ubuntu), or python-gobject (Arch)."
+  echo "$msg" >&2
+  command -v notify-send >/dev/null && notify-send -i dialog-error "Wi-Fi Proxy" "$msg"
+  exit 1
+fi
+exec python3 "$HERE/usr/bin/wifiproxy-gui" "$@"
