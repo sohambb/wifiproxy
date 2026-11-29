@@ -59,6 +59,34 @@ or `sudo apt remove wifiproxy` instead.
 Status: `systemctl status wifiproxy-apply wifiproxy-relay`, or
 `journalctl -t wifiproxy`.
 
+## Stack
+
+Everything is built on tools that ship with a standard Linux desktop, plus a
+few short Python scripts. No third-party Python packages are needed.
+
+| Part | Built with | Role |
+|---|---|---|
+| Settings window | GTK 3 via PyGObject ([`bin/wifiproxy-gui`](bin/wifiproxy-gui)) | Add, edit, enable and remove networks; shows status |
+| Tray icon | AppIndicator (Ayatana), StatusNotifierItem | On/off status in the system tray |
+| Settings storage | JSON file, `/etc/wifiproxy/profiles.json` | Your networks and their proxies |
+| Wi-Fi detection | NetworkManager (`nmcli`) and a [dispatcher hook](nm-dispatcher/90-wifiproxy) | Notices Wi-Fi changes |
+| Service manager | systemd ([units](systemd/)) | Runs the apply step at boot, on Wi-Fi changes and on settings changes; keeps the relay running |
+| On/off logic | Python, [`libexec/apply.py`](libexec/apply.py) (runs as root) | Matches the current Wi-Fi to a profile and turns the proxy on or off |
+| Traffic redirect | nftables | Sends outgoing TCP to the relay; rejects UDP and IPv6 TCP while on |
+| Relay | Python `asyncio`, [`libexec/relay.py`](libexec/relay.py) | Reads each connection's original destination and forwards it through the proxy (HTTP `CONNECT`, or rewritten requests for port 80) |
+| Password prompts | polkit (`pkexec`) | Only for one-time setup from the app |
+
+**Hardening:** the relay runs as a throwaway user (systemd `DynamicUser`) with
+a read-only view of the system (`ProtectSystem=strict`, `ProtectHome`,
+`NoNewPrivileges`). SELinux labels are restored on install, so it works on
+Fedora with SELinux enforcing.
+
+**Packaging:** [`install.sh`](install.sh) (bash; installs dependencies on
+Fedora/RHEL, Debian/Ubuntu, Arch and openSUSE), plus an .rpm (`rpmbuild`), a
+.deb (`dpkg-deb`) and an AppImage (`appimagetool`; uses the system's Python and
+GTK and bundles the installer). [`packaging/build.sh --container`](packaging/build.sh)
+builds them all in a Fedora container with Podman.
+
 ## Limitations
 
 - **UDP can't go through an HTTP proxy.** While a profile is active, outgoing
